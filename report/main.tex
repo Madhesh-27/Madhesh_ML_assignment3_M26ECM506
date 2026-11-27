@@ -1,0 +1,309 @@
+\documentclass[10pt,twocolumn,letterpaper]{article}
+
+\usepackage{cvpr}              % final (non-review) mode, so the author block is shown
+\usepackage{graphicx}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage[breaklinks,colorlinks,allcolors=blue]{hyperref}
+
+\def\confName{CVPR}
+\def\confYear{2026}
+\def\paperID{000}
+
+\begin{document}
+
+\title{MLPs, CNNs, Autoencoders and What They Learn on CIFAR10}
+
+\author{Madhesh\\
+Roll No.: M26ECM506\\
+Repository: \url{https://github.com/Madhesh-27/Madhesh_ML_assignment3_M26ECM506}\\
+Final commit: \texttt{REPLACE\_WITH\_YOUR\_COMMIT\_HASH}}
+
+\maketitle
+
+%------------------------------------------------------------------
+\begin{abstract}
+We study why MLPs underperform on CIFAR10, when they start to memorise, what a CNN's advantage rests on, and how much class information convolutional autoencoders keep. At matched parameter count a CNN beats an MLP by 24 points (76.9\% vs 52.6\%), while doubling the MLP's size gains under one point. With 40\% corrupted labels, an MLP first predicts the \emph{true} label of corrupted images and only later memorises the wrong one (crossover at epoch 14). Shuffling pixels removes the CNN's advantage (51.5\% vs 51.7\%), while removing colour costs the CNN only 2.4 points. A denoising autoencoder did \emph{not} recover the information a fixed classifier needs (56.1\% vs 58.5\% for a clean autoencoder), and reconstruction error is only a coarse predictor of linear-probe accuracy: a random encoder matches a trained one within 0.5 points.
+\end{abstract}
+
+%------------------------------------------------------------------
+\section{Setup and protocol}
+\textbf{Data and split.} The 50,000 CIFAR10 training images are split once into a stratified 45,000/5,000 train/validation split, using the digits of the roll number M26ECM506 in order as the seed (26506). The split is saved in \texttt{saved\_split.npz}. The validation set is used only for checkpoint, architecture and hyperparameter selection; the official 10,000-image test set is used only for the reported final numbers. Classifiers use per-channel normalisation with training-set statistics. Autoencoders (AEs) work on images in $[0,1]$.
+
+\textbf{Common recipe.} Unless stated otherwise: Adam, learning rate $10^{-3}$, batch size 128, 20 epochs, and the checkpoint with the best validation accuracy is kept. All runs use seed 26506. Every run is a single seed, so test differences below about 1 point (binomial s.e.\ $\approx$0.5 points at $n=10{,}000$) should not be over-interpreted.
+
+\textbf{Reuse of models and results.} Table~\ref{tab:reuse} states where each model was first introduced and where it is reused.
+
+\begin{table}[t]
+\centering\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{p{2.9cm}p{1.3cm}p{3.0cm}}
+\toprule
+Model / result & First in & Reused in \\
+\midrule
+MLP\_A, CNN (Adam) & Q1(a) & Q2(a), Q2(b) \\
+MLP\_B & Q1(a) & Q1(b) \\
+Clean CNN, MLP\_A retrained (AdamW) & Q2(c) & Q3(b): CNN is the fixed classifier \\
+ConvAE $d{=}16,128,1024$ & Q3(a) & Q3(b) baseline, Q3(c) \\
+Denoising AE $d{=}1024$ & Q3(b) & Q3(c) \\
+\bottomrule
+\end{tabular}
+\caption{Reused models and results.}
+\label{tab:reuse}
+\end{table}
+
+%------------------------------------------------------------------
+\section{Q1: Why do MLPs struggle, and when do they memorise?}
+
+\subsection{(a) Missing spatial structure versus capacity}
+\textbf{Reason chosen.} An MLP flattens the image and has no locality or weight sharing, so it cannot use the fact that neighbouring pixels are correlated. The rival explanation is that the MLP simply lacks capacity or training.
+
+\textbf{Design.} Three models, all trained with the common recipe (Table~\ref{tab:q1a}):
+MLP\_A (3072--512--256--10), MLP\_B (3072--1024--512--10, about twice the parameters) and a CNN (three $3{\times}3$ conv+ReLU+max-pool blocks with 64/128/256 channels, then FC 4096--320--10). The \emph{fair} comparison for the architecture question is CNN vs MLP\_A: parameter counts differ by 1.3\%, and optimiser, learning rate, batch size, epochs and checkpoint rule are identical. MLP\_B separates the capacity explanation: if capacity were the limit, doubling it should help.
+
+\begin{table}[t]
+\centering\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lrrrrr}
+\toprule
+Model & Params & Best ep. & Train & Val & Test \\
+\midrule
+MLP\_A & 1,707,274 & 9  & 0.741 & 0.530 & 0.526 \\
+MLP\_B & 3,676,682 & 13 & 0.813 & 0.530 & 0.534 \\
+CNN    & 1,685,066 & 9  & 0.982 & 0.777 & 0.769 \\
+\bottomrule
+\end{tabular}
+\caption{Q1(a): accuracy at the best-validation epoch.}
+\label{tab:q1a}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{q1a_curves.png}
+\caption{Q1(a): train and validation accuracy per epoch; dashed line marks the best-validation epoch.}
+\label{fig:q1a}
+\end{figure*}
+
+\textbf{Evidence.} Doubling the MLP's parameters changes test accuracy by only $+0.8$ points, within noise, while the CNN at the same budget as MLP\_A gains $+24.3$ points. Both MLPs overfit quickly (train 74--81\% against validation 53\% at the selected epoch, with validation loss rising after about epoch 3--6; Fig.~\ref{fig:q1a}). This supports the architecture explanation over the capacity one. It does not isolate locality from weight sharing or depth, and the CNN overfits too (train 98.2\%), so overfitting alone does not explain the gap.
+
+\subsection{(b) Fitting examples that should not generalise}
+\textbf{Setting.} MLP\_B (3.68M parameters) is trained for 100 epochs on the 45,000 training images with 40\% of labels replaced by a uniformly random class (random labels can coincide with the true one, so 36.1\% of labels are actually wrong), and with 100\% random labels. A third run fits 10,000 images with random labels for 200 epochs. Each epoch we measure on the training set: accuracy on correctly-labelled images, \emph{memorised} accuracy (prediction equals the wrong assigned label), and \emph{true-on-corrupt} accuracy (prediction equals the true label of a corrupted image), plus validation accuracy with true labels.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{q1b_memorisation.png}
+\caption{Q1(b): MLP\_B with 40\% corrupted labels (left) and 100\% random labels (right). Dashed line: best-validation epoch.}
+\label{fig:q1b}
+\end{figure*}
+
+\begin{table}[t]
+\centering\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{rcccc}
+\toprule
+Epoch & Clean-lab.\ train & Memorised & True on corrupt & Val \\
+\midrule
+1   & 0.411 & 0.074 & 0.385 & 0.386 \\
+5   & 0.534 & 0.101 & 0.425 & 0.444 \\
+9   & 0.628 & 0.165 & 0.392 & 0.449 \\
+15  & 0.701 & 0.338 & 0.258 & 0.409 \\
+20  & 0.780 & 0.459 & 0.197 & 0.394 \\
+50  & 0.881 & 0.675 & 0.087 & 0.350 \\
+100 & 0.924 & 0.761 & 0.049 & 0.361 \\
+\bottomrule
+\end{tabular}
+\caption{Q1(b): trajectory with 40\% corrupted labels.}
+\label{tab:q1b}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.85\columnwidth]{q1b_random_subset.png}
+\caption{Q1(b): MLP\_B fitting 10,000 images with random labels (train) while validation uses true labels.}
+\label{fig:q1bsub}
+\end{figure}
+
+\textbf{Result.} With 40\% corrupted labels (Table~\ref{tab:q1b}, Fig.~\ref{fig:q1b}), the network initially predicts the \emph{true} label of corrupted images (true-on-corrupt 0.43 around epochs 4--6) far more often than the wrong assigned one (memorised 0.07--0.10). Validation accuracy peaks at 0.449 at epoch 9. After that, memorised accuracy rises (0.165 at epoch 9, 0.761 at epoch 100) while true-on-corrupt falls to 0.049 and validation falls to 0.361. The two curves cross at epoch 14. Test accuracy is 0.457 at the best-validation epoch and 0.367 at the end of training. With 100\% random labels, validation stays at chance (about 0.10) for the whole run, and memorised accuracy on 45,000 images rises only from 0.103 to 0.113 in 100 epochs. The same network does fit random labels on a 10,000-image subset: training accuracy reaches 0.804 in 200 epochs while validation stays at about 0.10 (Fig.~\ref{fig:q1bsub}).
+
+\textbf{Interpretation.} Useful structure is learned before memorisation begins: in the first roughly 9 epochs validation accuracy rises, and the network ignores the corrupted labels in favour of the true class. Memorisation then takes over, increasing training fit while degrading validation and test accuracy. The random-label controls show that the capacity to memorise exists but needs far longer than learning real structure, and that nothing transferable is learned from random labels.
+
+%------------------------------------------------------------------
+\section{Q2: What does the CNN's advantage rest on?}
+
+\subsection{(a) A fair comparison and one proposed reason}
+\textbf{Fairness criterion.} CNN versus MLP\_A, matched in parameter count (1,685,066 vs 1,707,274, a 1.3\% difference), with the same optimiser, learning rate, batch size, epochs and validation-based checkpointing (Table~\ref{tab:q2a}). The test accuracies here are those of the Q1(a) models.
+
+\textbf{Proposed reason.} The CNN's advantage comes from its spatial inductive bias: locality and weight sharing let it use correlations between nearby pixels, which an MLP, whose first layer is fully connected, cannot exploit. At matched parameters the CNN gains $+24.3$ points, while the larger MLP\_B gains only $+0.8$ (Q1(a)), so the difference is not explained by parameter count.
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{lrr}
+\toprule
+Model & Params & Clean test acc. \\
+\midrule
+CNN   & 1,685,066 & 0.769 \\
+MLP\_A & 1,707,274 & 0.526 \\
+\bottomrule
+\end{tabular}
+\caption{Q2(a): parameter-matched comparison.}
+\label{tab:q2a}
+\end{table}
+
+\subsection{(b) Disturbing spatial structure}
+\textbf{Transformation.} One fixed random permutation of the $32\times32$ pixel positions (the same for all three channels, seed 26506) is applied to every training, validation and test image, so all pixel values remain available. Both models are retrained with the Q1 recipe.
+
+\textbf{Prediction.} If the explanation in (a) is right, the MLP should be essentially unchanged (a permutation of the inputs only re-labels the first-layer weights of a fully connected layer, so any difference is optimisation noise) and the CNN should drop towards the MLP.
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{lccc}
+\toprule
+Model & Clean & Pixel-shuffle & Change \\
+\midrule
+CNN   & 0.769 & 0.515 & $-0.254$ \\
+MLP\_A & 0.526 & 0.517 & $-0.009$ \\
+\bottomrule
+\end{tabular}
+\caption{Q2(b): test accuracy before and after pixel shuffling (identical transform on train and test).}
+\label{tab:q2b}
+\end{table}
+
+\textbf{Result.} Table~\ref{tab:q2b}: the CNN loses 25.4 points and ends at 0.515, equal to the MLP at 0.517; the MLP changes by $-0.9$ points, within noise. This matches the prediction and supports the explanation in (a): once local structure is destroyed, the CNN's advantage disappears.
+
+\subsection{(c) Colour versus spatial arrangement}
+\textbf{Two explanations tested.} (E1) the CNN's accuracy depends mainly on colour; (E2) it depends on spatial arrangement. Two further conditions, each applied identically to train, validation and test images and each with both models retrained (AdamW, weight decay $5{\times}10^{-4}$, 20 epochs, best-validation checkpoint):
+\emph{gray} (luminance replicated to three channels), which removes colour but keeps all spatial structure; and \emph{patch shuffle} (a fixed permutation of a $4{\times}4$ grid of $8{\times}8$ patches), which keeps local content within each patch but destroys the global layout.
+
+\begin{table}[t]
+\centering\small
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{llccccc}
+\toprule
+Model & Cond. & Acc & Conf & Conf$_\text{ok}$ & Conf$_\text{err}$ & ECE \\
+\midrule
+CNN & clean & 0.764 & 0.942 & 0.968 & 0.856 & 0.177 \\
+CNN & gray  & 0.740 & 0.794 & 0.858 & 0.612 & 0.054 \\
+CNN & patch & 0.674 & 0.772 & 0.840 & 0.631 & 0.098 \\
+MLP\_A & clean & 0.521 & 0.705 & 0.794 & 0.609 & 0.185 \\
+MLP\_A & gray  & 0.429 & 0.656 & 0.752 & 0.585 & 0.227 \\
+MLP\_A & patch & 0.523 & 0.644 & 0.736 & 0.543 & 0.121 \\
+\bottomrule
+\end{tabular}
+\caption{Q2(c): test accuracy and confidence analysis (mean confidence overall, on correct and on wrong predictions; 10-bin ECE). Models are the retrained AdamW runs, so clean accuracy differs slightly from Q1(a).}
+\label{tab:q2c}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.85\columnwidth]{q2_conditions.png}
+\caption{Q2: test accuracy under clean, gray, patch-shuffle and pixel-shuffle conditions. Clean, gray and patch bars are the retrained AdamW models of Q2(c); the pixel-shuffle bars are the Q1-recipe models of Q2(b) (clean reference 0.769 and 0.526).}
+\label{fig:q2}
+\end{figure}
+
+\textbf{Results.} Removing colour costs the CNN only 2.4 points (0.764 to 0.740) but the MLP 9.2 points (0.521 to 0.429), so the CNN does not depend mainly on colour (E1 is not supported) while the MLP uses colour more. Patch shuffling costs the CNN 9.0 points (0.764 to 0.674) and leaves the MLP unchanged ($+0.2$), as expected, since any fixed permutation is invisible to a fully connected network. The CNN therefore relies on spatial arrangement (E2): about 9 points are tied to global layout, and a further roughly 16 points are lost when local structure is destroyed as well (pixel shuffle, 0.674 to 0.515; the protocols differ slightly, so this decomposition is approximate). Even with the layout scrambled the CNN stays about 15 points above the MLP, which shows that most of its advantage is local structure.
+
+\textbf{Errors and confidence.} The clean CNN is overconfident: mean confidence 0.942 against accuracy 0.764 (ECE 0.177), and wrong predictions still carry confidence 0.856. Under gray and patch conditions the CNN is less confident and better calibrated (ECE 0.054 and 0.098), but because each condition uses a separately trained model this could reflect training rather than the input change itself. The MLP is similarly miscalibrated on clean images (ECE 0.185) and worse on gray (0.227).
+
+\textbf{Conclusion.} The three experiments agree: at matched size the CNN's advantage rests on spatial structure, mostly local, with global layout contributing less and colour little. Caveats: single seed, and patch shuffling adds artificial edges at patch borders that also affect the CNN.
+
+%------------------------------------------------------------------
+\section{Q3: Autoencoders}
+
+\subsection{(a) Three bottleneck sizes}
+\textbf{Architecture.} Encoder: three stride-2 $3{\times}3$ convolutions (32, 64, 128 channels, ReLU) giving a $4{\times}4{\times}128$ map, then a linear layer to $d$. Decoder: linear layer from $d$ to 2048, ReLU, three transposed convolutions (128, 64, 32, 3 channels) and a sigmoid. Loss: MSE; Adam, learning rate $10^{-3}$, batch 128, 15 epochs, best-validation checkpoint, seed 26506, identical for all three. The three bottlenecks $d\in\{16,128,1024\}$ are clearly separated (compression 192:1, 24:1, 3:1). Parameter counts differ only because of the bottleneck linear layers.
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{rrr}
+\toprule
+$d$ & Params & Val MSE \\
+\midrule
+16   & 326,323   & 0.01665 \\
+128  & 785,187   & 0.00509 \\
+1024 & 4,456,099 & 0.00283 \\
+\bottomrule
+\end{tabular}
+\caption{Q3(a): bottleneck size, parameters and validation reconstruction error.}
+\label{tab:q3a}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.6\columnwidth]{q3a_val_mse.png}
+\caption{Q3(a): validation MSE against bottleneck size (log--log).}
+\label{fig:q3a}
+\end{figure}
+
+\textbf{Selection.} If reconstruction error is the only criterion, the model with the lowest validation MSE is chosen: $d=1024$ (0.00283). Its test reconstruction error, computed once, is 0.00277. Error falls monotonically with $d$ (Fig.~\ref{fig:q3a}), so with this criterion the largest bottleneck always wins; Q3(c) examines whether that is also best for class information.
+
+\subsection{(b) Denoising}
+\textbf{Corruption.} Additive Gaussian noise on $[0,1]$ pixels, clipped to $[0,1]$. The level was chosen on the validation set with the fixed classifier (clean validation accuracy 0.771): $\sigma=0.02,0.05,0.1,0.15,0.2,0.3$ gave 0.768, 0.718, 0.517, 0.340, 0.241, 0.166. We use $\sigma=0.1$: accuracy is halved but image content stays visible, so reconstruction could plausibly help, since the noise is independent of content and high-frequency.
+
+\textbf{Protocol.} The DAE has the same architecture as the selected clean AE ($d=1024$). It is trained without class labels: each step adds fresh noise to the clean training batch, and the clean batch is the target. Validation uses fixed noisy validation images against clean targets. Test noise is generated once with a fixed seed. The fixed classifier is the clean CNN of Q2(c) (test accuracy 0.764).
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{lc}
+\toprule
+Classifier input (test) & Accuracy \\
+\midrule
+Clean images & 0.764 \\
+Corrupted images ($\sigma{=}0.1$) & 0.509 \\
+Clean-AE reconstruction of corrupted & 0.585 \\
+DAE reconstruction of corrupted & 0.561 \\
+\midrule
+Clean-AE reconstruction of \emph{clean} & 0.606 \\
+DAE reconstruction of \emph{clean} & 0.559 \\
+\bottomrule
+\end{tabular}
+\caption{Q3(b): the same fixed CNN on corrupted images and on reconstructions.}
+\label{tab:q3b}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{q3b_recons.png}
+\caption{Q3(b): clean images, noisy inputs, clean-AE and DAE reconstructions.}
+\label{fig:q3b}
+\end{figure}
+
+\textbf{Result and decision.} Reconstruction helps a little (+7.6 points for the clean AE, +5.2 for the DAE over corrupted input), but it does \emph{not} recover what the classifier needs: both remain about 18--20 points below clean accuracy (0.764). The DAE is also 2.4 points worse than the clean AE (795 versus 553 discordant test images, McNemar $p\approx5\times10^{-11}$). Reconstruction itself costs accuracy even without noise (0.764 to 0.606 for the clean AE and 0.559 for the DAE), and the reconstructions (Fig.~\ref{fig:q3b}) are visibly cleaner but blurred. So most of the remaining loss comes from information lost in reconstruction, not from residual noise. Why the DAE is worse than the clean AE was not tested; a possible reason, untested here, is that it smooths more strongly than the classifier tolerates.
+
+\subsection{(c) Class information in frozen representations}
+\textbf{Protocol.} Encoders are frozen. Features are standardised with training statistics, and a single linear layer is trained (Adam, learning rate $10^{-3}$, 100 epochs, batch 512) with weight decay in $\{0,10^{-4},10^{-3},10^{-2}\}$ chosen on validation. The test set is evaluated once. Baselines: a linear probe on raw pixels (3072-d) and on an untrained (random) encoder of the $d=1024$ architecture.
+
+\begin{table}[t]
+\centering\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lcccc}
+\toprule
+Representation & $d$ & Test MSE & Val probe & Test probe \\
+\midrule
+AE $d{=}16$   & 16   & 0.01650 & 0.314 & 0.317 \\
+AE $d{=}128$  & 128  & 0.00500 & 0.399 & 0.402 \\
+AE $d{=}1024$ & 1024 & 0.00277 & 0.476 & 0.479 \\
+DAE $d{=}1024$ & 1024 & 0.00328 & 0.473 & 0.482 \\
+Random encoder & 1024 & --- & 0.463 & 0.474 \\
+Raw pixels    & 3072 & --- & 0.384 & 0.392 \\
+\bottomrule
+\end{tabular}
+\caption{Q3(c): test reconstruction error (clean test images) versus linear-probe accuracy.}
+\label{tab:q3c}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.85\columnwidth]{q3c_probe_vs_mse.png}
+\caption{Q3(c): linear-probe test accuracy against test reconstruction MSE.}
+\label{fig:q3c}
+\end{figure}
+
+\textbf{Do the two quantities agree?} Only coarsely. Across $d=16,128,1024$, lower reconstruction error goes with higher probe accuracy (0.317, 0.402, 0.479). But (i) the DAE has higher reconstruction error than the clean AE (0.00328 vs 0.00277) yet an equal or slightly higher probe accuracy (0.482 vs 0.479, a difference within sampling noise), and (ii) a random untrained encoder reaches 0.474, within about 0.5 points of the trained $d=1024$ AE, so training to reconstruct adds little class information over a random convolutional feature map of the same width. AE $d{=}16$ is below the raw-pixel probe (0.392), and AE $d{=}128$ is only 1 point above it. We conclude that reconstruction quality and class information are related through bottleneck width but are not the same quantity. A caveat is that feature dimension is confounded with bottleneck size, so probes at different $d$ also differ in capacity.
+
+%------------------------------------------------------------------
+\section{Limitations and reproducibility}
+\textbf{Limitations.} Single seed throughout; differences below about one point are within sampling noise. Q1 and Q2(b) use Adam without weight decay while Q2(c) and Q3(b) use AdamW (weight decay $5{\times}10^{-4}$), so clean accuracies differ slightly between them (0.769 vs 0.764 for the CNN, 0.526 vs 0.521 for MLP\_A); we state which models each table uses. Patch shuffling introduces artificial edges. The bonus question (Q4) was not attempted.
+
+\textbf{Reproducibility.} Code, saved split, logs (JSON/CSV) and figures are in the repository at the commit shown on page~1. The notebook \texttt{ML\_Assignment3.ipynb} is the executed log and is run in order Q1, Q2, Q3 with seed 26506 (digits of the roll number). Reported numbers come from the final cell of each experiment; earlier debugging cells (including an autoencoder run on mis-normalised inputs that was discarded) remain in the log. Required packages: PyTorch, torchvision, NumPy, SciPy, scikit-learn, Matplotlib, pandas.
+
+\end{document}
